@@ -659,8 +659,10 @@ extern "C" {
 
     common_chat_parser_params pp(cparams);
     pp.parser = cparams.parser;
+    pp.generation_prompt = common_chat_input_tokenize(vocab, cparams.generation_prompt);
 
-    std::string output;
+    common_chat_input generated;
+    std::string &output = generated.text;
     std::string sent;
     auto stream_reasoning = [&](const std::string &reasoning) {
       std::string chunk;
@@ -682,7 +684,7 @@ extern "C" {
       if (llama_vocab_is_eog(vocab, id)) { eog = true; break; }
       int np = llama_token_to_piece(vocab, id, piece, (int32_t) sizeof(piece), 0, true);
       if (np > 0) {
-        output.append(piece, np);
+        generated.append(std::string(piece, np), id);
         dirty = true;
       }
       n_decoded++;
@@ -691,7 +693,7 @@ extern "C" {
         if (std::chrono::duration<double, std::milli>(now - last_flush).count() >= 50.0) {
           std::string reasoning;
           try {
-            if (dirty) reasoning = common_chat_parse(common_chat_input(output.substr(0, el_utf8_safe_len(output))), true, pp).reasoning_content;
+            if (dirty) reasoning = common_chat_parse(generated.substr(0, el_utf8_safe_len(output)), true, pp).reasoning_content;
           } catch (const std::exception &) {
           }
           dirty = false;
@@ -724,7 +726,7 @@ extern "C" {
     common_chat_msg parsed;
     parsed.content = output;
     try {
-      parsed = common_chat_parse(common_chat_input(output), false, pp);
+      parsed = common_chat_parse(generated, false, pp);
     } catch (const std::exception &) {
       parsed.content = output;
     }
