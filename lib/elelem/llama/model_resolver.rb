@@ -10,7 +10,6 @@ module Elelem
       def self.named(env)
         env["ELELEM_GGUF_MODEL"].then { it unless it.to_s.b.strip.empty? }
       end
-      private_class_method :named
 
       def self.default_model(models_dir)
         dir = File.expand_path(models_dir)
