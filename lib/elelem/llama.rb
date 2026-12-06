@@ -5,8 +5,6 @@ require "json"
 require "elelem"
 
 require_relative "llama/version"
-require_relative "llama/context_choice"
-require_relative "llama/device"
 require_relative "llama/host"
 require_relative "llama/host_memory"
 require_relative "llama/load_library"

@@ -183,12 +183,6 @@ extern "C" {
     }
   };
 
-  struct el_demand {
-    int64_t used;
-    int64_t limit;
-    bool fits() const { return used <= limit; }
-  };
-
   enum el_gpu { EL_GPU_NONE, EL_GPU_INTEGRATED, EL_GPU_DEDICATED };
 
   static el_gpu el_best_gpu() {
@@ -212,55 +206,6 @@ extern "C" {
 #endif
   }
 
-  static const char *el_device_type_name(ggml_backend_dev_t dev) {
-    switch (ggml_backend_dev_type(dev)) {
-      case GGML_BACKEND_DEVICE_TYPE_CPU: return "cpu";
-      case GGML_BACKEND_DEVICE_TYPE_GPU: return "gpu";
-      case GGML_BACKEND_DEVICE_TYPE_IGPU: return "igpu";
-      case GGML_BACKEND_DEVICE_TYPE_ACCEL: return "accel";
-      case GGML_BACKEND_DEVICE_TYPE_META: return "meta";
-    }
-    return "unknown";
-  }
-
-  static bool el_has_its_own_memory(ggml_backend_dev_t dev) {
-    return ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_GPU && !el_shares_host_memory(dev);
-  }
-
-  static json el_describe_device(ggml_backend_dev_t dev) {
-    size_t free_mem = 0, total_mem = 0;
-    ggml_backend_dev_memory(dev, &free_mem, &total_mem);
-    const char *name = ggml_backend_dev_name(dev);
-    const char *description = ggml_backend_dev_description(dev);
-    return {
-      {"name", name ? name : ""},
-      {"description", description ? description : ""},
-      {"type", el_device_type_name(dev)},
-      {"dedicated", el_has_its_own_memory(dev)},
-      {"free", (uint64_t) free_mem},
-      {"total", (uint64_t) total_mem}
-    };
-  }
-
-  const char *el_devices() {
-    static thread_local std::string buf;
-
-    buf = "[]";
-    if (!el_ensure_backend()) return buf.c_str();
-
-    try {
-      json devices = json::array();
-      for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
-        ggml_backend_dev_t dev = ggml_backend_dev_get(i);
-        if (dev) devices.push_back(el_describe_device(dev));
-      }
-      buf = devices.dump(-1, ' ', false, json::error_handler_t::replace);
-    } catch (const std::exception &) {
-      buf = "[]";
-    }
-    return buf.c_str();
-  }
-
   static int64_t el_host_budget(long long requested) {
     if (requested >= 0) return requested;
     size_t free_mem = 0, total_mem = 0;
@@ -272,61 +217,6 @@ extern "C" {
     size_t free_mem = 0, total_mem = 0;
     ggml_backend_dev_memory(dev, &free_mem, &total_mem);
     return (int64_t) free_mem - EL_DEVICE_MARGIN;
-  }
-
-  static std::vector<el_demand> el_measure(const char *path, const el_placement &placement, uint32_t n_ctx,
-      int64_t host_budget, uint32_t *n_ctx_train) {
-    llama_context_params cp = placement.cp;
-    cp.n_ctx = n_ctx;
-    std::vector<el_demand> demands{{0, host_budget}};
-    for (const auto &row : common_fit_measure({path}, &placement.mp, &cp, n_ctx_train, nullptr, GGML_LOG_LEVEL_ERROR)) {
-      int64_t used = (int64_t) (row.model + row.context + row.compute);
-      bool dedicated = row.kind == common_memory_breakdown_row::DEVICE
-        && !el_shares_host_memory(ggml_backend_dev_by_name(row.name.c_str()));
-      if (dedicated) demands.push_back({used, row.free - EL_DEVICE_MARGIN});
-      else demands[0].used += used;
-    }
-    return demands;
-  }
-
-  static std::vector<el_demand> el_pooled(const std::vector<el_demand> &demands) {
-    el_demand pool{0, 0};
-    for (const auto &d : demands) {
-      pool.used += d.used;
-      pool.limit += std::max<int64_t>(d.limit, 0);
-    }
-    return {pool};
-  }
-
-  static uint32_t el_largest_context(const char *path, const el_placement &placement, int64_t host_budget, bool pooled,
-      uint32_t *n_ctx_train = nullptr) {
-    auto measure = [&](uint32_t n_ctx, uint32_t *trained) {
-      auto demands = el_measure(path, placement, n_ctx, host_budget, trained);
-      return pooled ? el_pooled(demands) : demands;
-    };
-
-    uint32_t trained = 0;
-    auto full = measure(0, &trained);
-    if (n_ctx_train) *n_ctx_train = trained;
-    bool fits = std::all_of(full.begin(), full.end(), [](const el_demand &d) { return d.fits(); });
-    if (fits) return trained;
-    if (trained <= EL_MIN_CTX) return 0;
-
-    auto least = measure(EL_MIN_CTX, &trained);
-    int64_t n_ctx = trained;
-    for (size_t i = 0; i < full.size(); i++) {
-      if (full[i].fits()) continue;
-      int64_t room = full[i].limit - least[i].used;
-      int64_t growth = full[i].used - least[i].used;
-      if (room <= 0 || growth <= 0) return 0;
-      n_ctx = std::min(n_ctx, EL_MIN_CTX + (int64_t) (trained - EL_MIN_CTX) * room / growth);
-    }
-    return (uint32_t) std::max<int64_t>(n_ctx - n_ctx % 256, EL_MIN_CTX);
-  }
-
-  static uint32_t el_context_within(const char *path, const el_placement &placement, int64_t host_budget, bool pooled) {
-    uint32_t n_ctx = el_largest_context(path, placement, host_budget, pooled);
-    return n_ctx > 0 ? n_ctx : EL_MIN_CTX;
   }
 
   static std::vector<size_t> el_device_margins(int64_t host_budget) {
@@ -343,21 +233,10 @@ extern "C" {
   }
 
   static void el_fit_to_devices(const char *path, el_placement &placement, int64_t host_budget) {
-    bool context_chosen = placement.cp.n_ctx > 0;
-    uint32_t affordable = placement.cp.n_ctx;
-    if (!context_chosen) {
-      el_placement on_host;
-      on_host.keep_weights_on_host();
-      affordable = el_context_within(path, on_host, host_budget, true);
-    }
-
     auto margins = el_device_margins(host_budget);
     auto status = common_fit_params({path}, &placement.mp, &placement.cp, placement.split.data(),
-        placement.overrides.data(), margins.data(), affordable, nullptr, GGML_LOG_LEVEL_ERROR);
-    if (status == COMMON_PARAMS_FIT_STATUS_SUCCESS) return;
-
-    placement.keep_weights_on_host();
-    placement.cp.n_ctx = context_chosen ? affordable : el_context_within(path, placement, host_budget, false);
+        placement.overrides.data(), margins.data(), placement.cp.n_ctx, nullptr, GGML_LOG_LEVEL_ERROR);
+    if (status != COMMON_PARAMS_FIT_STATUS_SUCCESS) placement.keep_weights_on_host();
   }
 
   static llama_context *el_init_context(llama_model *model, llama_context_params cp) {
@@ -445,31 +324,6 @@ extern "C" {
       if (model) llama_model_free(model);
       return nullptr;
     }
-  }
-
-  const char *el_survey(const char *path, long long memory_budget) {
-    static thread_local std::string buf;
-    std::lock_guard<std::mutex> lock(el_fitting);
-
-    buf = "{}";
-    if (!el_ensure_backend() || el_best_gpu() != EL_GPU_DEDICATED) return buf.c_str();
-
-    try {
-      int64_t host_budget = el_host_budget(memory_budget);
-      el_placement on_gpu;
-      el_placement on_host;
-      on_host.keep_weights_on_host();
-
-      uint32_t trained = 0;
-      json survey = {
-        {"on_gpu", el_largest_context(path, on_gpu, host_budget, false, &trained)},
-        {"affordable", el_context_within(path, on_host, host_budget, true)}
-      };
-      survey["n_ctx_train"] = trained;
-      buf = survey.dump();
-    } catch (const std::exception &) {
-    }
-    return buf.c_str();
   }
 
   const char *el_settings(void *handle) {
