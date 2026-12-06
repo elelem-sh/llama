@@ -168,7 +168,6 @@ extern "C" {
       {"reasoning", ""},
       {"tool_calls", json::array()},
       {"fallback", false},
-      {"harmony_tag_fallback", false},
       {"truncated", false},
       {"error", message}
     };
@@ -377,43 +376,7 @@ extern "C" {
       }
     }
 
-    bool harmony_tag_fallback_used = false;
-    if (parsed.tool_calls.empty() && !inputs.tools.empty()) {
-      static const std::string tag = "to=functions.";
-      static const std::string msg_tag = "<|message|>";
-      size_t search_from = output.size();
-      for (;;) {
-        size_t t = output.rfind(tag, search_from);
-        if (t == std::string::npos) break;
-        size_t name_start = t + tag.length();
-        size_t name_end = name_start;
-        while (name_end < output.size() && (isalnum((unsigned char) output[name_end]) || output[name_end] == '_')) name_end++;
-        std::string name = output.substr(name_start, name_end - name_start);
-
-        size_t m = output.find(msg_tag, name_end);
-        if (known_tool(name) && m != std::string::npos) {
-          size_t arg_start = m + msg_tag.length();
-          size_t a = output.find('{', arg_start), b = output.rfind('}');
-
-          if (a != std::string::npos && b != std::string::npos && b > a) {
-            try {
-              json args = json::parse(output.substr(a, b - a + 1));
-              common_chat_tool_call tc;
-              tc.name = name;
-              tc.arguments = as_json_string(args);
-              parsed.tool_calls.push_back(tc);
-              parsed.content.clear();
-              harmony_tag_fallback_used = true;
-            } catch (...) { /* bare JSON didn't parse; give up on this tag */ }
-          }
-        }
-        if (harmony_tag_fallback_used || t == 0) break;
-        search_from = t - 1;
-      }
-    }
-
     result["fallback"] = fallback_used;
-    result["harmony_tag_fallback"] = harmony_tag_fallback_used;
     result["content"] = parsed.content;
     result["reasoning"] = parsed.reasoning_content;
     result["tool_calls"] = json::array();
