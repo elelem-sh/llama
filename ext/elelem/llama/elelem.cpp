@@ -2,6 +2,7 @@
 #include "chat.h"
 #include "common.h"
 #include "fit.h"
+#include "sampling.h"
 #include "ggml-backend.h"
 #include "unicode.h"
 #include <nlohmann/json.hpp>
@@ -331,14 +332,17 @@ extern "C" {
       }
     } guard{mem, &h->cached};
 
-    std::unique_ptr<llama_sampler, decltype(&llama_sampler_free)> smpl(llama_sampler_chain_init(llama_sampler_chain_default_params()), llama_sampler_free);
-    if (h->temp <= 0.0f) {
-      llama_sampler_chain_add(smpl.get(), llama_sampler_init_greedy());
-    } else {
-      llama_sampler_chain_add(smpl.get(), llama_sampler_init_top_k(20));
-      llama_sampler_chain_add(smpl.get(), llama_sampler_init_top_p(0.8f, 1));
-      llama_sampler_chain_add(smpl.get(), llama_sampler_init_temp(h->temp));
-      llama_sampler_chain_add(smpl.get(), llama_sampler_init_dist(h->seed));
+    common_params_sampling sampling;
+    sampling.top_k = 20;
+    sampling.top_p = 0.8f;
+    sampling.min_p = 0.0f;
+    sampling.temp = std::max(h->temp, 0.0f);
+    sampling.seed = h->seed;
+    common_sampler_ptr smpl;
+    try {
+      smpl.reset(common_sampler_init(h->model, sampling));
+    } catch (const std::exception &e) {
+      return el_error(buf, std::string("invalid sampling parameters: ") + e.what());
     }
 
     const std::string prompt = session.prompt().str();
@@ -417,7 +421,8 @@ extern "C" {
     bool decode_failed = false;
     auto last_flush = std::chrono::steady_clock::now();
     for (int t = 0; t < budget; t++) {
-      llama_token id = llama_sampler_sample(smpl.get(), ctx, -1);
+      llama_token id = common_sampler_sample(smpl.get(), ctx, -1);
+      common_sampler_accept(smpl.get(), id, true);
       if (llama_vocab_is_eog(vocab, id)) { eog = true; break; }
       std::string piece = common_token_to_piece(vocab, id);
       output += piece;
