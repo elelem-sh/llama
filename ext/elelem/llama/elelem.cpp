@@ -3,6 +3,7 @@
 #include "common.h"
 #include "fit.h"
 #include "ggml-backend.h"
+#include "unicode.h"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cctype>
@@ -37,23 +38,6 @@ extern "C" {
   // Called with reasoning text as it streams, and with an empty piece as a
   // heartbeat while there is none. A nonzero return cancels the generation.
   typedef int (*el_token_cb)(void *userdata, const char *piece);
-
-  // Returns the length of the prefix of `s` that ends on a complete UTF-8
-  // sequence, so callers don't flush a truncated multi-byte codepoint.
-  static size_t el_utf8_safe_len(const std::string &s) {
-    size_t n = s.size();
-    size_t back = 0;
-    while (back < n && back < 4 && ((unsigned char) s[n - 1 - back] & 0xC0) == 0x80) back++;
-    if (back == n) return 0;
-    unsigned char lead = (unsigned char) s[n - 1 - back];
-    size_t seq_len = 1;
-    if ((lead & 0xE0) == 0xC0) seq_len = 2;
-    else if ((lead & 0xF0) == 0xE0) seq_len = 3;
-    else if ((lead & 0xF8) == 0xF0) seq_len = 4;
-    else if (lead >= 0x80) seq_len = back + 1; // stray continuation/invalid lead; hold it
-    if (back + 1 < seq_len) return n - back - 1;
-    return n;
-  }
 
   static bool g_backend = false;
 
@@ -672,13 +656,11 @@ extern "C" {
       std::string chunk;
       if (reasoning.size() > sent.size() && reasoning.compare(0, sent.size(), sent) == 0) {
         chunk = reasoning.substr(sent.size());
-        chunk.resize(el_utf8_safe_len(chunk));
+        if (!common_utf8_is_complete(chunk)) chunk.clear();
       }
       sent += chunk;
       return on_token(userdata, chunk.c_str()) != 0;
     };
-    bool dirty = false;
-    char piece[512];
     int n_decoded = 0;
     bool eog = false;
     bool decode_failed = false;
@@ -686,21 +668,16 @@ extern "C" {
     for (int t = 0; t < budget; t++) {
       llama_token id = llama_sampler_sample(smpl.get(), ctx, -1);
       if (llama_vocab_is_eog(vocab, id)) { eog = true; break; }
-      int np = llama_token_to_piece(vocab, id, piece, (int32_t) sizeof(piece), 0, true);
-      if (np > 0) {
-        generated.append(std::string(piece, np), id);
-        dirty = true;
-      }
+      generated.append(common_token_to_piece(vocab, id), id);
       n_decoded++;
       if (on_token) {
         auto now = std::chrono::steady_clock::now();
         if (std::chrono::duration<double, std::milli>(now - last_flush).count() >= 50.0) {
           std::string reasoning;
           try {
-            if (dirty) reasoning = common_chat_parse(generated.substr(0, el_utf8_safe_len(output)), true, pp).reasoning_content;
+            reasoning = common_chat_parse(generated, true, pp).reasoning_content;
           } catch (const std::exception &) {
           }
-          dirty = false;
           last_flush = now;
           if (stream_reasoning(reasoning)) return cancelled();
         }
