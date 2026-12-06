@@ -638,13 +638,17 @@ extern "C" {
       return buf.c_str();
     };
 
+    auto decode = [&](const llama_token *batch, int n) {
+      return llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, common_batch_get_one(ctx, batch, n).get());
+    };
+
     // Small chunks so the heartbeat between them lets Ctrl-C land within a
-    // fraction of a second on a CPU; llama_decode can't be interrupted.
+    // fraction of a second on a CPU; llama_process can't be interrupted.
     const int n_batch = std::min((int) llama_n_ubatch(ctx), EL_PREFILL_CHUNK);
     for (int i = n_match; i < n_prompt; i += n_batch) {
       if (on_token && on_token(userdata, "")) return cancelled();
       int n = std::min(n_batch, n_prompt - i);
-      if (llama_decode(ctx, llama_batch_get_one(tokens.data() + i, n)) != 0) {
+      if (decode(tokens.data() + i, n) != 0) {
         return el_error(buf, "failed to evaluate prompt (llama_decode failed at token " + std::to_string(i) + " of " + std::to_string(n_prompt) + ")");
       }
       h->cached.insert(h->cached.end(), tokens.begin() + i, tokens.begin() + i + n);
@@ -701,7 +705,7 @@ extern "C" {
           if (stream_reasoning(reasoning)) return cancelled();
         }
       }
-      if (t + 1 < budget && llama_decode(ctx, llama_batch_get_one(&id, 1)) != 0) {
+      if (t + 1 < budget && decode(&id, 1) != 0) {
         decode_failed = true;
         break;
       }
