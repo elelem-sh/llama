@@ -50,14 +50,12 @@ jobs:
       - uses: ruby/setup-ruby@3ff19f5e2baf30647122352b96108b1fbe250c64 # v1.299.0
         with:
           ruby-version: "4.0"
-      - id: model
-        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+      - uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
-          path: stories260K.gguf
-          key: stories260K-v1
-      - if: steps.model.outputs.cache-hit != 'true'
-        run: curl -fsSL -o stories260K.gguf https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories260K.gguf
-      - run: bin/platform-check "$PWD/stories260K.gguf" cpu
+          path: smollm2-135M.gguf
+          key: smollm2-135M-${{ env.SMOLLM2_135M_SHA256 }}
+      - run: bin/pinned-download "$SMOLLM2_135M_URL" "$SMOLLM2_135M_SHA256" smollm2-135M.gguf
+      - run: bin/platform-check "$PWD/smollm2-135M.gguf" cpu
 
   fedora:
     runs-on: ubuntu-latest
@@ -71,14 +69,12 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
-      - id: model
-        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+      - uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
-          path: stories260K.gguf
-          key: stories260K-v1
-      - if: steps.model.outputs.cache-hit != 'true'
-        run: curl -fsSL -o stories260K.gguf https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories260K.gguf
-      - run: bin/platform-check "$PWD/stories260K.gguf" cpu
+          path: smollm2-135M.gguf
+          key: smollm2-135M-${{ env.SMOLLM2_135M_SHA256 }}
+      - run: bin/pinned-download "$SMOLLM2_135M_URL" "$SMOLLM2_135M_SHA256" smollm2-135M.gguf
+      - run: bin/platform-check "$PWD/smollm2-135M.gguf" cpu
 
   prebuilt:
     strategy:
@@ -151,26 +147,16 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: gem-${{ matrix.platform }}
-      - id: model
-        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
-        with:
-          path: stories260K.gguf
-          key: stories260K-v1
-      - if: steps.model.outputs.cache-hit != 'true'
-        run: curl -fsSL -o stories260K.gguf https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories260K.gguf
-      - run: bin/bare-host
-      - run: ruby bin/notices-in-the-gem "$PWD"/elelem-llama-*-${{ matrix.platform }}.gem
-      - run: bin/platform-check "$PWD/stories260K.gguf" cpu "$PWD"/elelem-llama-*-${{ matrix.platform }}.gem
       - uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: smollm2-135M.gguf
           key: smollm2-135M-${{ env.SMOLLM2_135M_SHA256 }}
       - run: bin/pinned-download "$SMOLLM2_135M_URL" "$SMOLLM2_135M_SHA256" smollm2-135M.gguf
-      - run: ruby bin/default-kv-cache smollm2-135M.gguf
-      - run: ruby bin/refusing-model stories260K.gguf refusing.gguf
+      - run: bin/bare-host
+      - run: ruby bin/notices-in-the-gem "$PWD"/elelem-llama-*-${{ matrix.platform }}.gem
+      - run: bin/platform-check "$PWD/smollm2-135M.gguf" cpu "$PWD"/elelem-llama-*-${{ matrix.platform }}.gem
+      - run: ruby bin/refusing-model smollm2-135M.gguf refusing.gguf
       - run: ruby bin/refusal-from-the-shim refusing.gguf
-        env:
-          ELELEM_KV_CACHE_TYPE: f16
 
   prebuilt-musl:
     runs-on: ubuntu-latest
@@ -215,8 +201,6 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-    env:
-      ELELEM_KV_CACHE_TYPE: f16
     steps:
       - run: apk add -q curl xz tar
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -229,25 +213,17 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: gem-x86_64-linux-musl
-      - id: model
-        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
-        with:
-          path: stories260K.gguf
-          key: stories260K-v1
-      - if: steps.model.outputs.cache-hit != 'true'
-        run: curl -fsSL -o stories260K.gguf https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories260K.gguf
-      - run: bin/bare-host ${{ matrix.without }}
-      - run: test "$(ruby -e 'print Gem::Platform.local')" = x86_64-linux-musl
-      - run: ruby bin/notices-in-the-gem "$PWD"/elelem-llama-*-x86_64-linux-musl.gem
-      - run: bin/platform-check "$PWD/stories260K.gguf" cpu "$PWD"/elelem-llama-*-x86_64-linux-musl.gem
       - uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: smollm2-135M.gguf
           key: smollm2-135M-${{ env.SMOLLM2_135M_SHA256 }}
       - run: bin/pinned-download "$SMOLLM2_135M_URL" "$SMOLLM2_135M_SHA256" smollm2-135M.gguf
-      - run: env -u ELELEM_KV_CACHE_TYPE ruby bin/default-kv-cache smollm2-135M.gguf
+      - run: bin/bare-host ${{ matrix.without }}
+      - run: test "$(ruby -e 'print Gem::Platform.local')" = x86_64-linux-musl
+      - run: ruby bin/notices-in-the-gem "$PWD"/elelem-llama-*-x86_64-linux-musl.gem
+      - run: bin/platform-check "$PWD/smollm2-135M.gguf" cpu "$PWD"/elelem-llama-*-x86_64-linux-musl.gem
       - run: ruby bin/runtime-from-the-gem
-      - run: ruby bin/refusing-model stories260K.gguf refusing.gguf
+      - run: ruby bin/refusing-model smollm2-135M.gguf refusing.gguf
       - run: ruby bin/refusal-from-the-shim refusing.gguf
 
   macos:
@@ -271,14 +247,12 @@ jobs:
       - uses: ruby/setup-ruby@3ff19f5e2baf30647122352b96108b1fbe250c64 # v1.299.0
         with:
           ruby-version: "4.0"
-      - id: model
-        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+      - uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
-          path: stories260K.gguf
-          key: stories260K-v1
-      - if: steps.model.outputs.cache-hit != 'true'
-        run: curl -fsSL -o stories260K.gguf https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories260K.gguf
-      - run: bin/platform-check "$PWD/stories260K.gguf" ${{ matrix.backend }}
+          path: smollm2-135M.gguf
+          key: smollm2-135M-${{ env.SMOLLM2_135M_SHA256 }}
+      - run: bin/pinned-download "$SMOLLM2_135M_URL" "$SMOLLM2_135M_SHA256" smollm2-135M.gguf
+      - run: bin/platform-check "$PWD/smollm2-135M.gguf" ${{ matrix.backend }}
 
   prebuilt-macos:
     strategy:
@@ -335,27 +309,17 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: gem-${{ matrix.platform }}
-      - id: model
-        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
-        with:
-          path: stories260K.gguf
-          key: stories260K-v1
-      - if: steps.model.outputs.cache-hit != 'true'
-        run: curl -fsSL -o stories260K.gguf https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories260K.gguf
-      - run: ruby bin/notices-in-the-gem "$PWD"/elelem-llama-*-${{ matrix.platform }}.gem
-      - run: >-
-          bin/without-compilers bin/platform-check "$PWD/stories260K.gguf" ${{ matrix.backend }}
-          "$PWD"/elelem-llama-*-${{ matrix.platform }}.gem
       - uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
           path: smollm2-135M.gguf
           key: smollm2-135M-${{ env.SMOLLM2_135M_SHA256 }}
       - run: bin/pinned-download "$SMOLLM2_135M_URL" "$SMOLLM2_135M_SHA256" smollm2-135M.gguf
-      - run: ruby bin/default-kv-cache smollm2-135M.gguf
-      - run: ruby bin/refusing-model stories260K.gguf refusing.gguf
+      - run: ruby bin/notices-in-the-gem "$PWD"/elelem-llama-*-${{ matrix.platform }}.gem
+      - run: >-
+          bin/without-compilers bin/platform-check "$PWD/smollm2-135M.gguf" ${{ matrix.backend }}
+          "$PWD"/elelem-llama-*-${{ matrix.platform }}.gem
+      - run: ruby bin/refusing-model smollm2-135M.gguf refusing.gguf
       - run: ruby bin/refusal-from-the-shim refusing.gguf
-        env:
-          ELELEM_KV_CACHE_TYPE: f16
 
   prebuilt-windows:
     runs-on: windows-latest
@@ -402,8 +366,6 @@ jobs:
     defaults:
       run:
         shell: bash
-    env:
-      ELELEM_KV_CACHE_TYPE: f16
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -431,13 +393,11 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: gem-x64-mingw-ucrt
-      - id: model
-        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+      - uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
-          path: stories260K.gguf
-          key: stories260K-v1
-      - if: steps.model.outputs.cache-hit != 'true'
-        run: curl -fsSL -o stories260K.gguf https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories260K.gguf
+          path: smollm2-135M.gguf
+          key: smollm2-135M-${{ env.SMOLLM2_135M_SHA256 }}
+      - run: bin/pinned-download "$SMOLLM2_135M_URL" "$SMOLLM2_135M_SHA256" smollm2-135M.gguf
       - shell: pwsh
         run: |
           $kept = $env:PATH -split ';' | Where-Object { $_ -notmatch 'mingw64|msys64|Strawberry|LLVM|CMake|Chocolatey\\bin' }
@@ -451,14 +411,8 @@ jobs:
           done
       - run: ruby -r ./ext/elelem/llama/search_path -e 'exit Elelem::Llama::SearchPath.new.include?("ruby")'
       - run: ruby bin/notices-in-the-gem "$PWD"/elelem-llama-*-x64-mingw-ucrt.gem
-      - run: bin/platform-check "$PWD/stories260K.gguf" cpu "$PWD"/elelem-llama-*-x64-mingw-ucrt.gem
-      - uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
-        with:
-          path: smollm2-135M.gguf
-          key: smollm2-135M-${{ env.SMOLLM2_135M_SHA256 }}
-      - run: bin/pinned-download "$SMOLLM2_135M_URL" "$SMOLLM2_135M_SHA256" smollm2-135M.gguf
-      - run: env -u ELELEM_KV_CACHE_TYPE ruby bin/default-kv-cache smollm2-135M.gguf
-      - run: ruby bin/refusing-model stories260K.gguf refusing.gguf
+      - run: bin/platform-check "$PWD/smollm2-135M.gguf" cpu "$PWD"/elelem-llama-*-x64-mingw-ucrt.gem
+      - run: ruby bin/refusing-model smollm2-135M.gguf refusing.gguf
       - run: ruby bin/windows-check refusing.gguf
       - run: ruby bin/refusal-from-the-shim refusing.gguf
       - run: gem uninstall -x elelem-llama

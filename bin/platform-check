@@ -35,7 +35,7 @@ esac
 
 elelem-llama --help >/dev/null
 
-ELELEM_KV_CACHE_TYPE=f16 ruby -e '
+ruby -e '
   require "elelem/llama"
   backend = Elelem::Llama::Provider.backend
   abort "backend #{backend}, expected #{ARGV[1]}" unless backend == ARGV[1]
