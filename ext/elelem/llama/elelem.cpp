@@ -217,6 +217,7 @@ extern "C" {
     sampling.min_p = 0.0f;
     sampling.temp = std::max(h->temp, 0.0f);
     sampling.seed = h->seed;
+    session.apply_sampling(sampling);
     common_sampler_ptr smpl;
     try {
       smpl.reset(common_sampler_init(h->init->model(), sampling));
