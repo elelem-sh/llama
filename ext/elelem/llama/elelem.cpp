@@ -12,6 +12,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 using json = nlohmann::ordered_json;
@@ -305,11 +306,11 @@ extern "C" {
     inputs.use_jinja = true;
     inputs.reasoning_format = COMMON_REASONING_FORMAT_AUTO;
     inputs.enable_thinking = false;
-    common_chat_params cparams;
+    common_chat_session session;
     try {
       inputs.messages = common_chat_msgs_parse_oaicompat(common_json::parse(messages_json));
       if (tools_json && *tools_json) inputs.tools = common_chat_tools_parse_oaicompat(common_json::parse(tools_json));
-      cparams = common_chat_templates_apply(h->tmpls.get(), inputs);
+      session = common_chat_session(h->tmpls.get(), vocab, inputs);
     } catch (const std::exception &e) {
       return el_error(buf, std::string("invalid request or chat template: ") + e.what());
     }
@@ -340,7 +341,7 @@ extern "C" {
       llama_sampler_chain_add(smpl.get(), llama_sampler_init_dist(h->seed));
     }
 
-    const std::string prompt = cparams.prompt.str();
+    const std::string prompt = session.prompt().str();
     int n_prompt = -llama_tokenize(vocab, prompt.c_str(), (int32_t) prompt.size(), nullptr, 0, true, true);
     if (n_prompt <= 0) return el_error(buf, "empty prompt after applying chat template");
     if (n_prompt >= h->n_ctx) {
@@ -395,12 +396,12 @@ extern "C" {
     int headroom = h->n_ctx - n_prompt;
     int budget = max_tokens > 0 ? std::min(max_tokens, headroom) : std::max(1, headroom);
 
-    common_chat_parser_params pp(cparams);
-    pp.parser = cparams.parser;
-    pp.generation_prompt = common_chat_input_tokenize(vocab, cparams.generation_prompt);
-
-    common_chat_input generated;
-    std::string &output = generated.text;
+    std::string output;
+    common_chat_input pending;
+    auto parse = [&](bool partial) {
+      auto chunk = std::exchange(pending, {});
+      return partial ? session.feed(chunk) : session.finish(chunk);
+    };
     std::string sent;
     auto stream_reasoning = [&](const std::string &reasoning) {
       std::string chunk;
@@ -418,14 +419,16 @@ extern "C" {
     for (int t = 0; t < budget; t++) {
       llama_token id = llama_sampler_sample(smpl.get(), ctx, -1);
       if (llama_vocab_is_eog(vocab, id)) { eog = true; break; }
-      generated.append(common_token_to_piece(vocab, id), id);
+      std::string piece = common_token_to_piece(vocab, id);
+      output += piece;
+      pending.append(piece, id);
       n_decoded++;
       if (on_token) {
         auto now = std::chrono::steady_clock::now();
         if (std::chrono::duration<double, std::milli>(now - last_flush).count() >= 50.0) {
           std::string reasoning;
           try {
-            reasoning = common_chat_parse(generated, true, pp).reasoning_content;
+            reasoning = parse(true).reasoning_content;
           } catch (const std::exception &) {
           }
           last_flush = now;
@@ -455,9 +458,8 @@ extern "C" {
     if (decode_failed) result["error"] = "llama_decode failed during generation";
 
     common_chat_msg parsed;
-    parsed.content = output;
     try {
-      parsed = common_chat_parse(generated, false, pp);
+      parsed = parse(false);
     } catch (const std::exception &) {
       parsed.content = output;
     }
