@@ -6,7 +6,6 @@
 #include "unicode.h"
 #include <nlohmann/json.hpp>
 #include <algorithm>
-#include <cctype>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -41,23 +40,8 @@ extern "C" {
 
   static bool g_backend = false;
 
-  static enum ggml_log_level el_log_threshold() {
-    static const enum ggml_log_level cached = [] {
-      const char *level = std::getenv("ELELEM_LOG_LEVEL");
-      if (!level) return GGML_LOG_LEVEL_WARN;
-      std::string v(level);
-      std::transform(v.begin(), v.end(), v.begin(),
-          [](unsigned char c) { return (char) std::tolower(c); });
-      if (v == "debug") return GGML_LOG_LEVEL_DEBUG;
-      if (v == "info") return GGML_LOG_LEVEL_INFO;
-      if (v == "error") return GGML_LOG_LEVEL_ERROR;
-      return GGML_LOG_LEVEL_WARN;
-    }();
-    return cached;
-  }
-
   static void el_log_callback(enum ggml_log_level level, const char *text, void * /*user_data*/) {
-    if (level < el_log_threshold()) return;
+    if (level < GGML_LOG_LEVEL_WARN) return;
     fputs(text, stderr);
   }
 
@@ -102,53 +86,12 @@ extern "C" {
   static const int EL_PREFILL_CHUNK = 128;
   static const int64_t EL_DEVICE_MARGIN = 1024LL * 1024 * 1024;
 
-  // Quantized K/V cache trades a little quality for a lot less memory
-  // bandwidth; llama.cpp auto-enables flash_attn (already our default: AUTO)
-  // when a quantized V type is requested, so this is safe to set unconditionally.
-  static ggml_type el_kv_cache_type() {
-    static const ggml_type cached = [] {
-      const char *raw = std::getenv("ELELEM_KV_CACHE_TYPE");
-      std::string v = raw ? raw : "q8_0";
-      std::transform(v.begin(), v.end(), v.begin(),
-          [](unsigned char c) { return (char) std::tolower(c); });
-      if (v == "f16") return GGML_TYPE_F16;
-      if (v == "f32") return GGML_TYPE_F32;
-      if (v == "q4_0") return GGML_TYPE_Q4_0;
-      if (v == "q8_0") return GGML_TYPE_Q8_0;
-      return GGML_TYPE_Q8_0;
-    }();
-    return cached;
-  }
-
-  static double el_env_double(const char *name, double fallback) {
-    const char *raw = std::getenv(name);
-    if (!raw || !*raw) return fallback;
-    try { return std::stod(raw); } catch (...) { return fallback; }
-  }
-
-  static int el_env_int(const char *name, int fallback) {
-    const char *raw = std::getenv(name);
-    if (!raw || !*raw) return fallback;
-    try { return std::stoi(raw); } catch (...) { return fallback; }
-  }
-
-  // Thinking is off unless ELELEM_THINKING=on: the template closes a thinking
-  // model's reasoning before it starts (an empty <think></think> for Qwen3), so
-  // replies begin at once on a CPU.
-  static bool el_thinking() {
-    const char *raw = std::getenv("ELELEM_THINKING");
-    std::string v = raw ? raw : "";
-    std::transform(v.begin(), v.end(), v.begin(),
-        [](unsigned char c) { return (char) std::tolower(c); });
-    return v == "on" || v == "1" || v == "true" || v == "yes";
-  }
-
   static std::mutex el_fitting;
 
   static llama_context_params el_context_params() {
     llama_context_params cp = llama_context_default_params();
-    cp.type_k = el_kv_cache_type();
-    cp.type_v = el_kv_cache_type();
+    cp.type_k = GGML_TYPE_Q8_0;
+    cp.type_v = GGML_TYPE_Q8_0;
     return cp;
   }
 
@@ -399,7 +342,7 @@ extern "C" {
     inputs.add_generation_prompt = true;
     inputs.use_jinja = true;
     inputs.reasoning_format = COMMON_REASONING_FORMAT_AUTO;
-    inputs.enable_thinking = el_thinking();
+    inputs.enable_thinking = false;
     common_chat_params cparams;
     try {
       inputs.messages = build_msgs(json::parse(messages_json));
@@ -429,17 +372,8 @@ extern "C" {
     if (h->temp <= 0.0f) {
       llama_sampler_chain_add(smpl.get(), llama_sampler_init_greedy());
     } else {
-      int top_k = el_env_int("ELELEM_TOP_K", 20);
-      double top_p = el_env_double("ELELEM_TOP_P", 0.8);
-      int penalty_last_n = el_env_int("ELELEM_REPEAT_LAST_N", 0); // 0 = disabled, matches llama.cpp default
-      double penalty_repeat = el_env_double("ELELEM_REPEAT_PENALTY", 1.0); // 1.0 = disabled
-
-      llama_sampler_chain_add(smpl.get(), llama_sampler_init_top_k(top_k));
-      llama_sampler_chain_add(smpl.get(), llama_sampler_init_top_p((float) top_p, 1));
-      if (penalty_last_n != 0) {
-        llama_sampler_chain_add(smpl.get(), llama_sampler_init_penalties(
-            llama_vocab_n_tokens(vocab), penalty_last_n, (float) penalty_repeat, 0.0f, 0.0f));
-      }
+      llama_sampler_chain_add(smpl.get(), llama_sampler_init_top_k(20));
+      llama_sampler_chain_add(smpl.get(), llama_sampler_init_top_p(0.8f, 1));
       llama_sampler_chain_add(smpl.get(), llama_sampler_init_temp(h->temp));
       llama_sampler_chain_add(smpl.get(), llama_sampler_init_dist(h->seed));
     }

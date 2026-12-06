@@ -3,10 +3,7 @@
 
 require "elelem/llama"
 
-OVERRIDE = "ELELEM_KV_CACHE_TYPE"
 DEFAULT = "q8_0"
-
-abort "#{OVERRIDE}=#{ENV.fetch(OVERRIDE)} overrides the default this check is for" if ENV.key?(OVERRIDE)
 
 wide_headed_model = ARGV.fetch(0)
 provider = Elelem::Llama::Provider.new(model: wide_headed_model, n_ctx: 256, max_tokens: 8)
