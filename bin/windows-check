@@ -39,17 +39,14 @@ def cpu_library_from_the_gem(native, modules: LoadedModules.new)
   puts "cpu library: #{loaded.join(", ")}"
 end
 
-def memory_budget_within_the_host(memory)
-  budget = memory.budget
-  total = memory.total
-
-  within = budget.positive? && budget <= total.to_i
-  abort "memory budget #{budget} is not within the #{total.inspect} bytes installed" unless within
-  puts "memory budget: #{budget} of #{total} bytes"
+def installed_memory(memory)
+  total = memory.total.to_i
+  abort "installed memory is unknown" unless total.positive?
+  puts "installed memory: #{total} bytes"
 end
 
 def model_loaded_from(path) = Elelem::Llama::Provider.new(model: path, n_ctx: 256, max_tokens: 8)
 
 model_loaded_from(ARGV.fetch(0))
 cpu_library_from_the_gem(Elelem::Llama::Provider::NATIVE)
-memory_budget_within_the_host(Elelem::Llama::HostMemory.detect)
+installed_memory(Elelem::Llama::HostMemory.detect)

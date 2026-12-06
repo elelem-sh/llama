@@ -2,8 +2,7 @@
 
 module Elelem
   module Llama
-    Settings = Data.define(:n_ctx, :n_ctx_train, :kv_cache, :threads, :layers, :gpu_layers, :overflowing_layers,
-                           :devices, :host_bytes, :host_budget) do
+    Settings = Data.define(:n_ctx, :n_ctx_train, :kv_cache, :threads, :overflowing_layers, :devices, :host_bytes) do
       def to_s = [context, placement, *experts, memory].join("; ")
 
       private
@@ -14,19 +13,18 @@ module Elelem
 
       def placement
         return "all weights on the CPU" if devices.empty?
-        return "weights on the CPU, #{gpus} speeds up reading long prompts" if gpu_layers.zero?
+        return "weights on the CPU, #{gpus} speeds up reading long prompts" if offloaded.zero?
 
-        "#{gpu_layers} of #{layers} layers on #{gpus}"
+        "#{gib(offloaded)} of weights on #{gpus}"
       end
 
       def experts
         overflowing_layers.positive? ? ["#{overflowing_layers} layers keep their expert weights in RAM"] : []
       end
 
-      def memory
-        ["#{gib(host_bytes)} of RAM used from a budget of #{gib(host_budget)}",
-         *devices.map { "#{gib(it[:bytes])} on #{it[:name]}" }].join(", ")
-      end
+      def memory = ["#{gib(host_bytes)} of RAM", *devices.map { "#{gib(it[:bytes])} on #{it[:name]}" }].join(", ")
+
+      def offloaded = devices.sum { it[:weights] }
 
       def gpus = devices.map { it[:description].to_s.empty? ? it[:name] : it[:description] }.join(" + ")
 

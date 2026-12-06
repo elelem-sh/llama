@@ -29,7 +29,7 @@ module Elelem
           start(lib)
           {
             backend: Fiddle::Function.new(lib["el_backend"], [], V),
-            open: Fiddle::Function.new(lib["el_open"], [V, I, I, I, F, I, Fiddle::TYPE_LONG_LONG], V),
+            open: Fiddle::Function.new(lib["el_open"], [V, I, I, I, F, I], V),
             settings: Fiddle::Function.new(lib["el_settings"], [V], V),
             generate: Fiddle::Function.new(lib["el_generate"], [V, V, V, I, V, V], V, need_gvl: false),
             close: Fiddle::Function.new(lib["el_close"], [V], Fiddle::TYPE_VOID)
@@ -49,13 +49,11 @@ module Elelem
         at_exit { close.call(handle) }
       end
 
-      def initialize(model:, n_ctx: 0, n_threads: 0, max_tokens: 0, n_gpu_layers: -1, temp: 0.7, seed: -1,
-                     memory: HostMemory.detect, err: $stderr)
+      def initialize(model:, n_ctx: 0, n_threads: 0, max_tokens: 0, n_gpu_layers: -1, temp: 0.7, seed: -1, err: $stderr)
         @max_tokens = max_tokens
         @model = File.basename(File.exist?(model) ? File.realpath(model) : model).dup.force_encoding(Encoding::UTF_8).scrub
-        budget = memory.budget
         announce(model, err)
-        @handle = self.class.functions[:open].call(model, n_gpu_layers, n_ctx, n_threads, temp, seed, budget)
+        @handle = self.class.functions[:open].call(model, n_gpu_layers, n_ctx, n_threads, temp, seed)
         raise "llama: failed to load model at #{model}" if @handle.null?
 
         self.class.close_at_exit(@handle)

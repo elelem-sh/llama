@@ -231,14 +231,6 @@ RSpec.describe Elelem::Llama::Provider do
     expect(err.string).to eq("loading a.gguf…\n")
   end
 
-  it "opens the model with the memory budget of the host" do
-    described_class.new(model: "a.gguf", memory: Elelem::Llama::HostMemory::Linux.new(read: lambda { |path|
-      path == "/proc/meminfo" ? "MemAvailable:   16777216 kB\n" : raise(Errno::ENOENT)
-    }))
-
-    expect(opened.first.last).to eq(14 * (1024**3))
-  end
-
   it "builds -p llama once for the same model" do
     Dir.mktmpdir do |dir|
       model = File.join(dir, "m.gguf")

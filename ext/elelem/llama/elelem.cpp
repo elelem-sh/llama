@@ -2,6 +2,7 @@
 #include "chat.h"
 #include "common.h"
 #include "fit.h"
+#include "log.h"
 #include "sampling.h"
 #include "ggml-backend.h"
 #include "unicode.h"
@@ -19,21 +20,16 @@
 using json = nlohmann::ordered_json;
 
 extern "C" {
-  struct el_placement;
-
   struct el_handle {
-    llama_model *model;
+    common_init_result_ptr init;
     common_chat_templates_ptr tmpls;
-    llama_context *ctx;
-    int n_ctx;
-    int n_threads;
-    float temp;
-    uint32_t seed;
+    int n_ctx = 0;
+    float temp = 0.0f;
+    uint32_t seed = 0;
     bool dead = false;
     bool in_generate = false;
     std::vector<llama_token> cached;
     std::string settings;
-    std::unique_ptr<el_placement> placement;
   };
 
   // Called with reasoning text as it streams, and with an empty piece as a
@@ -60,6 +56,7 @@ extern "C" {
     if (g_backend) return true;
     el_default_env("GGML_OP_OFFLOAD_MIN_BATCH", "128");
     llama_log_set(el_log_callback, nullptr);
+    common_log_set_verbosity_thold(LOG_LEVEL_WARN);
     if (modules && ggml_backend_reg_count() == 0) ggml_backend_load_all_from_path(modules);
     if (ggml_backend_reg_count() == 0) return false;
     llama_backend_init();
@@ -83,190 +80,72 @@ extern "C" {
     return "CPU";
   }
 
-  static const uint32_t EL_MIN_CTX = 4096;
   static const uint32_t EL_DEFAULT_CTX = 32768;
   static const int EL_PREFILL_CHUNK = 128;
-  static const int64_t EL_DEVICE_MARGIN = 1024LL * 1024 * 1024;
 
   static std::mutex el_fitting;
 
-  static llama_context_params el_context_params() {
-    llama_context_params cp = llama_context_default_params();
-    cp.type_k = GGML_TYPE_Q8_0;
-    cp.type_v = GGML_TYPE_Q8_0;
-    return cp;
+  static common_params el_params(const char *path, int n_gpu_layers, int n_ctx, int n_threads) {
+    common_params params;
+    params.model.path = path;
+    params.n_ctx = n_ctx > 0 ? n_ctx : std::min(EL_DEFAULT_CTX, common_get_gguf_info(path).n_ctx_train);
+    params.n_gpu_layers = n_gpu_layers < 0 && !ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU) ? 0 : n_gpu_layers;
+    if (n_gpu_layers == 0) params.devices = {nullptr};
+    params.cpuparams.n_threads = params.cpuparams_batch.n_threads = n_threads > 0 ? n_threads : common_cpu_get_num_math();
+    params.cache_type_k = params.cache_type_v = GGML_TYPE_Q8_0;
+    params.swa_full = true;
+    params.warmup = false;
+    params.fit_params = params.n_gpu_layers < 0;
+    params.tensor_buft_overrides.resize(llama_max_tensor_buft_overrides(), {nullptr, nullptr});
+    return params;
   }
 
-  struct el_placement {
-    llama_model_params mp = llama_model_default_params();
-    llama_context_params cp = el_context_params();
-    std::vector<float> split = std::vector<float>(llama_max_devices(), 0.0f);
-    std::vector<llama_model_tensor_buft_override> overrides =
-      std::vector<llama_model_tensor_buft_override>(llama_max_tensor_buft_overrides(), {nullptr, nullptr});
-    ggml_backend_dev_t no_devices[1] = {nullptr};
-
-    el_placement() = default;
-    el_placement(const el_placement &) = delete;
-    el_placement &operator=(const el_placement &) = delete;
-
-    void use_cpu_only() {
-      mp.n_gpu_layers = 0;
-      mp.devices = no_devices;
-    }
-
-    void keep_weights_on_host() {
-      mp.n_gpu_layers = 0;
-      mp.tensor_split = nullptr;
-      mp.tensor_buft_overrides = nullptr;
-    }
-
-    int overflowing_layers() const {
-      if (!mp.tensor_buft_overrides) return 0;
-      int n = 0;
-      while (mp.tensor_buft_overrides[n].pattern) n++;
-      return n;
-    }
-  };
-
-  enum el_gpu { EL_GPU_NONE, EL_GPU_INTEGRATED, EL_GPU_DEDICATED };
-
-  static el_gpu el_best_gpu() {
-    el_gpu best = EL_GPU_NONE;
-    for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
-      switch (ggml_backend_dev_type(ggml_backend_dev_get(i))) {
-        case GGML_BACKEND_DEVICE_TYPE_GPU: return EL_GPU_DEDICATED;
-        case GGML_BACKEND_DEVICE_TYPE_IGPU: best = EL_GPU_INTEGRATED; break;
-        default: break;
-      }
-    }
-    return best;
-  }
-
-  static bool el_shares_host_memory(ggml_backend_dev_t dev) {
-#if defined(__APPLE__) && defined(__aarch64__)
-    (void) dev;
-    return true;
-#else
-    return ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_IGPU;
-#endif
-  }
-
-  static int64_t el_host_budget(long long requested) {
-    if (requested >= 0) return requested;
-    size_t free_mem = 0, total_mem = 0;
-    ggml_backend_dev_memory(ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU), &free_mem, &total_mem);
-    return (int64_t) total_mem / 2;
-  }
-
-  static int64_t el_device_room(ggml_backend_dev_t dev) {
-    size_t free_mem = 0, total_mem = 0;
-    ggml_backend_dev_memory(dev, &free_mem, &total_mem);
-    return (int64_t) free_mem - EL_DEVICE_MARGIN;
-  }
-
-  static std::vector<size_t> el_device_margins(int64_t host_budget) {
-    std::vector<size_t> margins(llama_max_devices(), (size_t) EL_DEVICE_MARGIN);
-    size_t slot = 0;
-    for (size_t i = 0; i < ggml_backend_dev_count() && slot < margins.size(); i++) {
-      ggml_backend_dev_t dev = ggml_backend_dev_get(i);
-      if (ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_GPU) continue;
-      int64_t room = el_device_room(dev);
-      if (el_shares_host_memory(dev) && room > host_budget) margins[slot] += (size_t) (room - host_budget);
-      slot++;
-    }
-    return margins;
-  }
-
-  static void el_fit_to_devices(const char *path, el_placement &placement, int64_t host_budget) {
-    auto margins = el_device_margins(host_budget);
-    auto status = common_fit_params({path}, &placement.mp, &placement.cp, placement.split.data(),
-        placement.overrides.data(), margins.data(), placement.cp.n_ctx, nullptr, GGML_LOG_LEVEL_ERROR);
-    if (status != COMMON_PARAMS_FIT_STATUS_SUCCESS) placement.keep_weights_on_host();
-  }
-
-  static llama_context *el_init_context(llama_model *model, llama_context_params cp) {
-    llama_context *ctx = llama_init_from_model(model, cp);
-    if (ctx) return ctx;
-
-    for (uint32_t size = cp.n_ctx / 2; size >= EL_MIN_CTX; size /= 2) {
-      cp.n_ctx = size;
-      ctx = llama_init_from_model(model, cp);
-      if (ctx) return ctx;
-    }
-    return nullptr;
-  }
-
-  static std::string el_describe_settings(const el_placement &placement, llama_model *model, llama_context *ctx,
-      int threads, int64_t host_budget) {
-    int layers = llama_model_n_layer(model) + 1;
-    int wanted = placement.mp.n_gpu_layers < 0 ? layers : std::min(placement.mp.n_gpu_layers, layers);
-
+  static std::string el_describe_settings(const common_params &params, llama_context *ctx) {
     json devices = json::array();
     int64_t host = 0;
     for (const auto &row : common_memory_breakdown_rows(ctx)) {
       int64_t bytes = (int64_t) (row.model + row.context + row.compute);
       if (row.kind == common_memory_breakdown_row::DEVICE) {
-        devices.push_back({{"name", row.name}, {"description", row.description}, {"bytes", bytes}});
+        devices.push_back({{"name", row.name}, {"description", row.description}, {"bytes", bytes}, {"weights", row.model}});
       } else {
         host += bytes;
       }
     }
 
+    auto overflowing = std::count_if(params.tensor_buft_overrides.begin(), params.tensor_buft_overrides.end(),
+        [](const auto &o) { return o.pattern; });
+
     json settings = {
       {"n_ctx", llama_n_ctx_seq(ctx)},
-      {"n_ctx_train", llama_model_n_ctx_train(model)},
-      {"kv_cache", ggml_type_name(placement.cp.type_k)},
-      {"threads", threads},
-      {"layers", layers},
-      {"gpu_layers", devices.empty() ? 0 : wanted},
-      {"overflowing_layers", placement.overflowing_layers()},
+      {"n_ctx_train", llama_model_n_ctx_train(llama_get_model(ctx))},
+      {"kv_cache", ggml_type_name(params.cache_type_k)},
+      {"threads", llama_n_threads(ctx)},
+      {"overflowing_layers", overflowing},
       {"devices", devices},
-      {"host_bytes", host},
-      {"host_budget", host_budget}
+      {"host_bytes", host}
     };
     return settings.dump();
   }
 
-  void *el_open(const char *path, int n_gpu_layers, int n_ctx, int n_threads, float temp, int seed, long long memory_budget) {
+  void *el_open(const char *path, int n_gpu_layers, int n_ctx, int n_threads, float temp, int seed) {
     std::lock_guard<std::mutex> lock(el_fitting);
 
     if (!el_ensure_backend()) return nullptr;
 
-    int threads = n_threads > 0 ? n_threads : common_cpu_get_num_math();
-    int64_t host_budget = el_host_budget(memory_budget);
-
-    auto placement = std::make_unique<el_placement>();
-    placement->cp.n_ctx = n_ctx > 0 ? (uint32_t) n_ctx : EL_DEFAULT_CTX;
-    placement->cp.n_threads = threads;
-    placement->cp.n_threads_batch = threads;
-
-    llama_model *model = nullptr;
-    llama_context *ctx = nullptr;
     try {
-      if (n_gpu_layers < 0 && el_best_gpu() == EL_GPU_DEDICATED) {
-        el_fit_to_devices(path, *placement, host_budget);
-      } else {
-        if (n_gpu_layers == 0) placement->use_cpu_only();
-        else placement->mp.n_gpu_layers = std::max(n_gpu_layers, 0);
-      }
+      common_params params = el_params(path, n_gpu_layers, n_ctx, n_threads);
+      auto handle = std::make_unique<el_handle>();
+      handle->init = common_init_from_params(params);
+      llama_context *ctx = handle->init->context();
+      if (!ctx) return nullptr;
 
-      model = llama_model_load_from_file(path, placement->mp);
-      if (!model) return nullptr;
-      uint32_t trained = (uint32_t) std::max(llama_model_n_ctx_train(model), 0);
-      if (n_ctx <= 0 && trained > 0) placement->cp.n_ctx = std::min(placement->cp.n_ctx, trained);
-
-      auto tmpls = common_chat_templates_init(model, "");
-
-      ctx = el_init_context(model, placement->cp);
-      if (!ctx) { llama_model_free(model); return nullptr; }
-
-      auto *handle = new el_handle{model, std::move(tmpls), ctx, (int) llama_n_ctx_seq(ctx), threads, temp, (uint32_t) seed};
-      handle->settings = el_describe_settings(*placement, model, ctx, threads, host_budget);
-      handle->placement = std::move(placement);
-      return handle;
+      handle->tmpls = common_chat_templates_init(handle->init->model(), "");
+      handle->n_ctx = (int) llama_n_ctx_seq(ctx);
+      handle->temp = temp;
+      handle->seed = (uint32_t) seed;
+      handle->settings = el_describe_settings(params, ctx);
+      return handle.release();
     } catch (const std::exception &) {
-      if (ctx) llama_free(ctx);
-      if (model) llama_model_free(model);
       return nullptr;
     }
   }
@@ -299,7 +178,7 @@ extern "C" {
 
   static const char *el_generate_impl(void *handle, const char *messages_json, const char *tools_json, int max_tokens, el_token_cb on_token, void *userdata) {
     auto *h = (el_handle *) handle;
-    const llama_vocab *vocab = llama_model_get_vocab(h->model);
+    const llama_vocab *vocab = llama_model_get_vocab(h->init->model());
     static thread_local std::string buf;
 
     common_chat_templates_inputs inputs;
@@ -318,7 +197,7 @@ extern "C" {
 
     json result;
 
-    llama_context *ctx = h->ctx;
+    llama_context *ctx = h->init->context();
     llama_memory_t mem = llama_get_memory(ctx);
 
     struct cache_guard {
@@ -340,7 +219,7 @@ extern "C" {
     sampling.seed = h->seed;
     common_sampler_ptr smpl;
     try {
-      smpl.reset(common_sampler_init(h->model, sampling));
+      smpl.reset(common_sampler_init(h->init->model(), sampling));
     } catch (const std::exception &e) {
       return el_error(buf, std::string("invalid sampling parameters: ") + e.what());
     }
@@ -579,12 +458,7 @@ extern "C" {
   void el_close(void *handle) {
     auto *h = (el_handle *) handle;
     if (!h) return;
-    if (h->dead) {
-      delete h;
-      return;
-    }
-    llama_free(h->ctx);
-    llama_model_free(h->model);
+    if (h->dead) (void) h->init.release();
     delete h;
   }
 }  // extern "C"
