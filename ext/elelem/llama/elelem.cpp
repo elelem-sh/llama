@@ -277,44 +277,6 @@ extern "C" {
     return v.is_string() ? v.get<std::string>() : v.dump();
   }
 
-  static std::vector<common_chat_msg> build_msgs(const json &arr) {
-    std::vector<common_chat_msg> out;
-    for (const auto &m : arr) {
-      common_chat_msg cm;
-      cm.role = m.value("role", "user");
-      cm.content = m.value("content", "");
-      cm.tool_name = m.value("tool_name", "");
-      cm.tool_call_id = m.value("tool_call_id", "");
-      if (m.contains("tool_calls")) {
-        for (const auto &tc : m["tool_calls"]) {
-          common_chat_tool_call c;
-          c.id = tc.value("id", "");
-          c.name = tc.value("name", "");
-          if (tc.contains("arguments")) {
-            const auto &a = tc["arguments"];
-            c.arguments = as_json_string(a);
-          }
-          cm.tool_calls.push_back(c);
-        }
-      }
-      out.push_back(cm);
-    }
-    return out;
-  }
-
-  static std::vector<common_chat_tool> build_tools(const json &arr) {
-    std::vector<common_chat_tool> out;
-    for (const auto &t : arr) {
-      const json &fn = t.contains("function") ? t["function"] : t;
-      common_chat_tool ct;
-      ct.name = fn.value("name", "");
-      ct.description = fn.value("description", "");
-      ct.parameters = fn.contains("parameters") ? fn["parameters"].dump() : "{}";
-      out.push_back(ct);
-    }
-    return out;
-  }
-
   // Returned `const char*` values from this file point into a thread_local
   // std::string owned by the callee. The pointer stays valid until that
   // thread calls into this shim again, which is fine because the Ruby side
@@ -345,8 +307,8 @@ extern "C" {
     inputs.enable_thinking = false;
     common_chat_params cparams;
     try {
-      inputs.messages = build_msgs(json::parse(messages_json));
-      if (tools_json && *tools_json) inputs.tools = build_tools(json::parse(tools_json));
+      inputs.messages = common_chat_msgs_parse_oaicompat(common_json::parse(messages_json));
+      if (tools_json && *tools_json) inputs.tools = common_chat_tools_parse_oaicompat(common_json::parse(tools_json));
       cparams = common_chat_templates_apply(h->tmpls.get(), inputs);
     } catch (const std::exception &e) {
       return el_error(buf, std::string("invalid request or chat template: ") + e.what());

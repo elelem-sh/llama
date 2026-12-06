@@ -133,6 +133,30 @@ RSpec.describe Elelem::Llama::Provider do
     expect(events).to eq([{ type: "saying", text: "Hi!" }])
   end
 
+  it "sends tool calls to the shim the way OpenAI shapes them" do
+    sent = []
+    reply = generating({ "content" => "", "tool_calls" => [] })
+    described_class.functions[:generate] = lambda do |handle, messages, *rest|
+      sent << JSON.parse(messages) and reply.call(handle, messages, *rest)
+    end
+
+    described_class.new(model: "a.gguf").fetch([
+                                                 { role: "user", content: "list files" },
+                                                 { role: "assistant", content: "",
+                                                   tool_calls: [{ id: "call_0", name: "execute",
+                                                                  arguments: { "command" => "ls" } }] },
+                                                 { role: "tool", tool_call_id: "call_0", content: "{}" }
+                                               ])
+
+    expect(sent.first[1..]).to eq([
+                                    { "role" => "assistant", "content" => "",
+                                      "tool_calls" => [{ "id" => "call_0", "type" => "function",
+                                                         "function" => { "name" => "execute",
+                                                                         "arguments" => { "command" => "ls" } } }] },
+                                    { "role" => "tool", "tool_call_id" => "call_0", "content" => "{}" }
+                                  ])
+  end
+
   it "sends only the answer when the model does not reason" do
     result = { "reasoning" => "", "content" => "Hi!", "tool_calls" => [] }
 

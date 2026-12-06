@@ -87,7 +87,7 @@ module Elelem
         @failure = nil
 
         ptr = self.class.functions[:generate].call(
-          @handle, JSON.generate(messages), JSON.generate(tools), @max_tokens, @on_token, nil
+          @handle, JSON.generate(messages.map { openai(it) }), JSON.generate(tools), @max_tokens, @on_token, nil
         )
         raise @failure if @failure
 
@@ -152,6 +152,11 @@ module Elelem
         @streamed = true
         @block&.call(type: "thinking", text: text)
         0
+      end
+
+      def openai(message)
+        calls = message[:tool_calls] or return message
+        message.merge(tool_calls: calls.map { |call| { id: call[:id], type: "function", function: call.except(:id) } })
       end
 
       def parse(raw)
