@@ -91,7 +91,6 @@ module Elelem
 
         result = JSON.parse(Fiddle::Pointer.new(ptr).to_s)
 
-        Elelem.logger.debug("llama: tool-call fallback used") if result["fallback"]
         Elelem.logger.warn("llama: generate error: #{result["error"]}") if result["error"]
         if result["ms_decode"]
           Elelem.logger.debug(format(

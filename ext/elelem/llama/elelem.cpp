@@ -154,10 +154,6 @@ extern "C" {
     return handle ? ((el_handle *) handle)->settings.c_str() : "{}";
   }
 
-  static std::string as_json_string(const json &v) {
-    return v.is_string() ? v.get<std::string>() : v.dump();
-  }
-
   // Returned `const char*` values from this file point into a thread_local
   // std::string owned by the callee. The pointer stays valid until that
   // thread calls into this shim again, which is fine because the Ruby side
@@ -167,7 +163,6 @@ extern "C" {
       {"content", ""},
       {"reasoning", ""},
       {"tool_calls", json::array()},
-      {"fallback", false},
       {"truncated", false},
       {"error", message}
     };
@@ -349,34 +344,6 @@ extern "C" {
     }
     if (on_token && !sent.empty()) stream_reasoning(parsed.reasoning_content);
 
-    auto known_tool = [&inputs](const std::string &name) {
-      if (name.empty()) return false;
-      for (const auto &tool : inputs.tools) {
-        if (tool.name == name) return true;
-      }
-      return false;
-    };
-
-    bool fallback_used = false;
-    if (parsed.tool_calls.empty() && !inputs.tools.empty()) {
-      size_t a = output.find('{'), b = output.rfind('}');
-      if (a != std::string::npos && b != std::string::npos && b > a) {
-        try {
-          json j = json::parse(output.substr(a, b - a + 1));
-          std::string name = j.value("name", "");
-          if (known_tool(name) && j.contains("arguments")) {
-            common_chat_tool_call tc;
-            tc.name = name;
-            tc.arguments = as_json_string(j["arguments"]);
-            parsed.tool_calls.push_back(tc);
-            parsed.content.clear();
-            fallback_used = true;
-          }
-        } catch (...) { /* not a tool call; leave content as-is */ }
-      }
-    }
-
-    result["fallback"] = fallback_used;
     result["content"] = parsed.content;
     result["reasoning"] = parsed.reasoning_content;
     result["tool_calls"] = json::array();
