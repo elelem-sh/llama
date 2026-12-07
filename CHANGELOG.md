@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.13.0](https://github.com/elelem-sh/llama/compare/v0.12.0...v0.13.0) (2026-12-07)
+
+
+### Features
+
+* constrain tool calls with the chat grammar ([a05c072](https://github.com/elelem-sh/llama/commit/a05c0721a258b5f66023a1c37a16c68e8c14f47e))
+
 ## [0.12.0](https://github.com/elelem-sh/llama/compare/v0.11.0...v0.12.0) (2026-11-25)
 
 
